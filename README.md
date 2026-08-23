@@ -13,6 +13,25 @@
 
 ---
 
+## Your task in one paragraph
+
+Build a multi-agent system that triages the fraud alert queue in `data/sentinel.db`
+and produces a defensible verdict for **every one of the 276 alerted accounts**.
+
+Your system must run in two modes:
+
+| Mode | Called with | Returns |
+|---|---|---|
+| **Single case** | one account id, e.g. `A00985` | a verdict plus the full reasoning trail |
+| **Queue sweep** | nothing | a job id **immediately**, then works all 276 accounts in the background |
+
+The hard part is not writing the SQL. The database will happily tell you that an
+account made six transactions in forty minutes from a foreign IP. The hard part
+is that a colleague typed a note two weeks ago explaining exactly why, and your
+system has to go and read it.
+
+---
+
 ## The situation
 
 You have joined the fraud operations desk at Sentinel Bank.
@@ -51,24 +70,69 @@ cannot triage this queue by looking at which rule fired.
 
 ---
 
-## Why this needs more than one agent
+## The five requirements
 
-Screening the whole queue means pulling every alerted account's transaction
-history, case notes, disputes and prior investigations. That is about
-**350,000 tokens**.
+This is what "the five requirements work" means in the rubric. Four are
+required. One is optional and earns credit if you do it well.
 
-A single agent holding all the tools does not read that once. It accumulates
-it, and every subsequent call reprocesses everything it has already seen.
+### 1 · Specialist subagents &nbsp;`required`
 
-<table>
-<tr><th></th><th align="right">Tokens processed</th><th align="right">Cost</th></tr>
-<tr><td>One agent, all tools</td><td align="right"><b>61,300,000</b></td><td align="right"><b>$122</b></td></tr>
-<tr><td>Specialists, isolated contexts</td><td align="right"><b>424,000</b></td><td align="right"><b>$0.85</b></td></tr>
-</table>
+Four agents, each with its own prompt and **only** the tools for its own domain.
 
-> **150 times the work for the same answer.**
-> That number is the entire reason this system has more than one agent, and you
-> should be able to reproduce it for your own build.
+| | Reads | Answers |
+|---|---|---|
+| **Behaviour** | 108,249 transactions | Is this spending normal *for this customer*? |
+| **Context** | 260 case notes, 86 disputes, 200 prior cases | Did the customer already explain this? |
+| **Network** | devices and merchants across accounts | Is this account acting alone? |
+| **Disposition** | writes, does not read | What do we do, and who has to approve it? |
+
+Each one is wrapped as a tool the supervisor calls, and **only the specialist's
+final message travels back**.
+
+> If your behaviour analyst spots a velocity spike and leaves it out of its
+> final message, the supervisor never learns it. That message is the entire
+> interface between the two.
+
+**Done when:** each specialist runs on its own message list, and you can show
+that the supervisor never sees a specialist's intermediate tool output.
+
+### 2 · A supervisor that only routes &nbsp;`required`
+
+It holds the four specialist tools and **no database access at all**. It decides
+who to ask, in what order, and assembles the verdict from what comes back.
+
+**Done when:** your supervisor has zero SQL tools and still produces verdicts.
+
+### 3 · Asynchronous queue sweep &nbsp;`required`
+
+276 accounts processed one after another is a bottleneck, not a design. Starting
+a sweep must return a **job id straight away**, not block until it finishes.
+
+You need three tools: start the sweep, check its status, collect the result.
+
+**Done when:** the call that starts the sweep returns in under a second, and a
+later call retrieves the finished work.
+
+### 4 · Policy in documents, loaded on demand &nbsp;`optional, credited`
+
+Fraud typologies, risk appetite and escalation thresholds belong in files an
+analyst can edit without touching code. An agent loads the one it needs, when it
+needs it, instead of carrying all of them in every prompt.
+
+**These files are not in this repo. You write them.** That is part of the task.
+
+**Done when:** an agent's prompt grows only when it actually loads a policy.
+
+### 5 · Human approval before anything irreversible &nbsp;`required`
+
+Blocking a card and escalating a case both have to pause and wait for a person.
+The run must then resume correctly on approval **and** on rejection.
+
+You do **not** need a human to approve all 276. Demonstrate the pause and both
+resume paths on a handful of cases, and let the sweep run without it.
+
+**Done when:** you can show a run that pauses, and two transcripts, one approved
+and one rejected, that continue correctly.
 
 ---
 
@@ -88,12 +152,12 @@ graph TD
     SUP --> NET["<b>3 · NETWORK</b><br/>is this account alone?<br/>shared devices · shared beneficiaries"]
     SUP --> DIS["<b>4 · DISPOSITION</b><br/>writes the case decision<br/>blocks cards · escalates"]
 
-    BEH -.loads.-> POL[["<b>policy documents</b><br/>typologies · risk appetite<br/>escalation thresholds"]]
+    BEH -.loads.-> POL[["<b>policy documents</b><br/>you write these<br/>typologies · thresholds"]]
     CTX -.loads.-> POL
     DIS -.loads.-> POL
 
     DIS ==> GATE{{"<b>HUMAN APPROVAL</b><br/>blocking a card and escalating<br/>cannot be undone"}}
-    GATE ==> OUT[/"<b>THE DISPOSITION</b><br/>fraud · legitimate · needs more information"/]
+    GATE ==> OUT[/"<b>THE DISPOSITION</b><br/>fraud · legitimate · insufficient evidence"/]
 
     BEH --> DB[(sentinel.db)]
     CTX --> DB
@@ -113,47 +177,7 @@ graph TD
 
 ---
 
-## What you build
-
-### 1 · Four specialists
-
-Each gets only the tools for its own domain, and its own prompt.
-
-| | Reads | Answers |
-|---|---|---|
-| **Behaviour** | 108,249 transactions | Is this spending normal *for this customer*? |
-| **Context** | 260 case notes, 86 disputes, 200 prior cases | Did the customer already explain this? |
-| **Network** | devices and merchants across accounts | Is this account acting alone? |
-| **Disposition** | writes, does not read | What do we do, and who has to approve it? |
-
-### 2 · Each specialist wrapped as a tool
-
-The supervisor calls a specialist exactly the way it calls any tool, and **only
-the specialist's final message comes back**.
-
-> If your behaviour analyst spots a velocity spike and leaves it out of its
-> final message, the supervisor never learns it. That message is the entire
-> interface.
-
-### 3 · A supervisor that routes and nothing else
-
-Four tools. No database access. It decides who to ask, in what order, and
-assembles the verdict.
-
-### 4 · Policy in documents, loaded on demand
-
-Fraud typologies, risk appetite and escalation thresholds live in files an
-analyst can edit. An agent loads the one it needs, when it needs it, rather
-than carrying all of them all the time.
-
-### 5 · Human approval before anything irreversible
-
-Blocking a card and escalating a case both pause and wait for a person. The run
-must resume correctly after they approve or reject.
-
----
-
-## How a single case runs
+## How one case runs
 
 ```mermaid
 sequenceDiagram
@@ -166,7 +190,7 @@ sequenceDiagram
     participant D as Disposition
     participant H as Human
 
-    U->>S: "Work alert AL0142"
+    U->>S: "Work account A01069"
     S->>B: is this spending normal for this customer?
     B-->>S: 6 transactions in 40 minutes, new device,<br/>foreign IP, 30x their usual amount
     Note over S: numbers say fraud
@@ -187,44 +211,45 @@ context, and you cannot block a card before a human has approved it.
 
 ---
 
-## What makes this hard
+## Why this needs more than one agent
 
-Three things, and each one is measured in the data rather than asserted.
+Screening the whole queue means pulling every alerted account's transaction
+history, case notes, disputes and prior investigations. That is about
+**350,000 tokens** of source material.
+
+A single agent holding all the tools does not read that once. It accumulates it,
+and every subsequent model call reprocesses everything it has already seen.
 
 <table>
-<tr><td width="50%" valign="top">
-
-### The numbers run out at 78%
-
-Grid-searching every simple rule over amounts, velocity, geography, time of
-day and which alert fired reaches **78% accuracy**. Guessing "legitimate"
-every time gets 66%.
-
-Reading the case notes takes it to **92%**.
-
-</td><td width="50%" valign="top">
-
-### The same signature means both things
-
-A new device plus a high-value transaction is account takeover. It is also
-somebody who upgraded their phone.
-
-Six transactions in an hour from a foreign IP is a card spree. It is also a
-family holiday.
-
-**The only difference is in the text.**
-
-</td></tr>
-<tr><td colspan="2" valign="top">
-
-### Some cases genuinely cannot be resolved
-
-For **30%** of the hard cases the notes are silent or unhelpful. A system that
-forces every case into fraud or legitimate is wrong. Your third disposition,
-*needs more information*, has to be used honestly, and not as a hiding place.
-
-</td></tr>
+<tr><th></th><th align="right">Tokens processed</th><th align="right">Cost</th></tr>
+<tr><td>One agent, all tools</td><td align="right"><b>61,300,000</b></td><td align="right"><b>$122</b></td></tr>
+<tr><td>Specialists, isolated contexts</td><td align="right"><b>424,000</b></td><td align="right"><b>$0.85</b></td></tr>
 </table>
+
+> **150 times the work for the same answer.**
+
+You do not have to reproduce these exact figures. You do have to measure the
+token count your own sweep processed and report it, which is the point of the
+write-up.
+
+---
+
+## What makes this hard
+
+**The numbers run out at 78%.** Grid-searching every simple rule over amounts,
+velocity, geography, time of day and which alert fired reaches 78% accuracy.
+Guessing "legitimate" every time already gets 66%. Reading the case notes takes
+it to **92%**. Those 14 points are the assignment.
+
+**The same signature means both things.** A new device plus a high-value
+transaction is account takeover. It is also somebody who upgraded their phone.
+Six transactions in an hour from a foreign IP is a card spree. It is also a
+family holiday. The only difference is in the text.
+
+**Some cases genuinely cannot be resolved.** For 30% of the hard cases the notes
+are silent or unhelpful. A system that forces every case into fraud or
+legitimate is wrong. `insufficient_evidence` has to be used honestly, and not as
+a hiding place.
 
 ---
 
@@ -241,13 +266,36 @@ forces every case into fraud or legitimate is wrong. Your third disposition,
 | 260 case notes, 86 disputes, 200 prior cases | the free text |
 | 400 merchants | including crypto, gift cards and money transfer |
 
-Start by looking at it:
+There is **no `is_fraud` column**. Do not go looking for one. The verdict is not
+in the database, it is in the evidence.
+
+---
+
+## Getting started
+
+Run these three queries before you write a single line of agent code.
 
 ```sql
-SELECT r.name, COUNT(*) fired
+-- 1. What fired, and how often
+SELECT r.rule_id, r.name, COUNT(*) AS fired
 FROM alerts a JOIN rules r USING(rule_id)
 GROUP BY r.rule_id ORDER BY fired DESC;
+
+-- 2. One account's recent behaviour
+SELECT ts, amount, channel, ip_country, auth_result
+FROM transactions WHERE account_id = 'A00985'
+ORDER BY ts DESC LIMIT 20;
+
+-- 3. What a human wrote about that same account
+SELECT n.created_at, n.author, n.note
+FROM case_notes n
+JOIN accounts a ON a.customer_id = n.customer_id
+WHERE a.account_id = 'A00985';
 ```
+
+Query 2 makes `A00985` look like account takeover. Query 3 explains it in one
+sentence. **That join is the whole assignment.** If your context specialist
+cannot make that hop, it will fail on roughly a third of the queue.
 
 ---
 
@@ -255,15 +303,27 @@ GROUP BY r.rule_id ORDER BY fired DESC;
 
 A repository containing:
 
-1. **Your code**
-2. **`README.md`** saying how to run it
-3. **`DISPOSITIONS.md`**: your system's verdict on all 276 accounts:
-   `account_id`, verdict, confidence, and one line of reasoning
-4. **`CASES.md`**: three worked cases in full, showing what each specialist
-   found and how the supervisor weighed them. Pick one obvious fraud, one
-   convincing false positive, and one you could not resolve.
-5. **`WRITEUP.md`**: one page. The token count your sweep processed, your
-   estimate for a single-agent version, and the case your system got most wrong.
+**1. Your code.**
+
+**2. `README.md`** saying how to run it.
+
+**3. `DISPOSITIONS.md`**, your system's verdict on all 276 accounts, as a table:
+
+| account_id | verdict | confidence | reasoning |
+|---|---|---|---|
+| `A00985` | `legitimate` | `high` | R02 fired on three high-value purchases from a new device. Case note of 14 Feb records a phone upgrade verified by video KYC. Same IP country throughout, daytime hours. |
+| `A00782` | `fraud` | `high` | Same new-device signature, but 03:41 to 04:17 across five IP countries. Customer reported an unrequested device registration SMS and still holds the card. |
+
+Verdict must be one of `fraud`, `legitimate`, `insufficient_evidence`.
+Confidence must be one of `high`, `medium`, `low`.
+
+**4. `CASES.md`**, three worked cases in full, showing what each specialist found
+and how the supervisor weighed them. Pick one obvious fraud, one convincing
+false positive, and one you could not resolve.
+
+**5. `WRITEUP.md`**, one page: the token count your sweep actually processed,
+your estimate for a single-agent version, and the case your system got most
+wrong.
 
 ---
 
@@ -280,6 +340,46 @@ Full rubric with the band descriptors: **[RUBRIC.md](RUBRIC.md)**.
 
 > You are not scored on raw accuracy. A system that scores 80% by ignoring the
 > notes is worth less than one that scores 75% and can explain every call.
+
+---
+
+## Practical notes
+
+**Time.** Budget one to two weeks.
+
+**Cost.** A full sweep with properly isolated specialist contexts is roughly
+400,000 tokens, which is well under a dollar on a small model. Develop against
+ten or twenty accounts, and only run all 276 once the pipeline is stable. If
+your sweep is costing tens of dollars, your contexts are not isolated, and the
+write-up is where you will have to explain that.
+
+**Models and frameworks.** Anything you like. The patterns are the point, not
+the library.
+
+---
+
+## Questions people ask
+
+**Do I really have to run all 276?** Yes, `DISPOSITIONS.md` needs every one. But
+develop on a small subset first.
+
+**Where are the policy documents?** You write them. Requirement 4 is about
+designing what an editable policy file should contain.
+
+**Is there an answer key in the repo?** No, and there is no `is_fraud` column.
+Every label was removed on purpose.
+
+**How accurate do I need to be?** Accuracy is not the score. A defensible wrong
+call beats a lucky right one with no evidence behind it.
+
+**Can I just preprocess everything with SQL and skip the agents?** You can, and
+you will hit 78% and lose most of the marks. See the rubric.
+
+**What if an account has no case notes at all?** Then `insufficient_evidence`
+may well be the honest answer. Some accounts genuinely have none.
+
+**Does the human approval gate have to run 276 times?** No. Demonstrate it works
+on a few cases, including one rejection.
 
 ---
 
